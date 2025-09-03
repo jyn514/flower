@@ -230,14 +230,19 @@
         ; NOTE: order is important here, see https://technomancy.us/143
         lisp `(do ~transformer ~run-transform)
         transformed (eval/eval-form cx f lisp)]
-    (if (string? transformed)
-      (assoc page :content transformed)
+    (cond
+      (string? transformed)
+        (assoc page :content [(eval/current-ft-fragment transformed cx)])
+      (sequential? transformed)
+        (assoc page :content transformed)
+
+      :else
       ; allow overriding :content, and any frontmatter except :source-file
       (let [sandboxed (select-keys transformed [:content :frontmatter])
             moar-sandboxed (update sandboxed :frontmatter
                                    #(merge (:frontmatter page) %
                                            (select-keys page [:flower/source-file])))]
-      (merge page moar-sandboxed)))))
+        (merge page moar-sandboxed)))))
 
 (defn transform
   [parsed {:keys [transform-map transformers all-frontmatter]}]

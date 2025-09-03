@@ -39,10 +39,10 @@
 (def eval eval/eval-form)
 
 (defn transform [src]
-  (eval/transformer (eval/parse src) src (eval/create-sci-cx "<repl>")))
+  (eval/transformer (eval/parse src) src (eval/create-sci-cx "<repl>.html")))
 
 (defn render [src]
-  (eval/render-file src "<repl>"))
+  (eval/render-file src "<repl>.html"))
 
 (defn spans [src]
   (postwalk #(do (print % ": ") (some-> % meta println) %) src))
@@ -50,7 +50,7 @@
 (defn with-err-handler [f & args]
   (try (apply f args) (catch clojure.lang.ExceptionInfo e (eval/print-cause-trace e))))
 
-(def cx (eval/create-sci-cx "<repl>"))
+(def cx (eval/create-sci-cx "<repl>.html"))
 (alter-var-root #'eval/*cx* (constantly cx))
 
 ; (defmacro trace [& args]

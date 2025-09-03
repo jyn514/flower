@@ -190,7 +190,9 @@
      'flower.repl
      'flower.utils
      'flower.watch])
+  (binding [*print-level* 2]
+    (def thrower (pretty/thrower)))
   (mi/collect! {:ns flower-nss})
-  (mi/instrument! {:report (pretty/thrower)}))
+  (mi/instrument! {:report thrower}))
 (cfg-not *assert*
   (info "type assertions disabled"))

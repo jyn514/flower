@@ -2,6 +2,7 @@
   (:use flower.internal.utils)
   (:require
    [babashka.fs]
+   [babashka.fs :as fs]
    [clj-commons.digest]
    [clojure.data.json ]
    [clojure.java.io :as io]
@@ -24,7 +25,14 @@
 ; types
 
 (def Span [:map [:line :int] [:column :int]])
+(def SingleFragment [:map [:content :string] [:filetype :string]])
+(def Fragment [:or SingleFragment [:sequential SingleFragment]])
 (def start-span {:line 0 :column 0})
+(def empty-fragment {:content "" :filetype "text"})
+(defn html-fragment [s] {:content s :filetype "html"})
+(defn current-ft-fragment
+  [s cx] {:content s
+          :filetype (-> cx meta :flower/filename fs/extension)})
 
 ; sandboxing
 
@@ -57,18 +65,21 @@
                                #(sci/copy-var* % binding))]
      (with-meta bindings {:ns binding}))))
 
-(defn pretty-print [x]
-  (cond (or (instance? sci.lang.Var x) (nil? x)) ""
-        (hiccup.util/raw-string? x) (str x)
-        (instance? Document x) (Document/.outerHtml x)
-        (instance? Nodes x) (Nodes/.outerHtml x)
-        (sequential? x) (apply str (map pretty-print x))
-        :else (print-str x)))
+(defn pretty-print
+  {:malli/schema [:-> :any Fragment]}
+  [x]
+  (cond (or (instance? sci.lang.Var x) (nil? x)) empty-fragment
+        (hiccup.util/raw-string? x) (html-fragment (str x))
+        (instance? Document x) (html-fragment (Document/.outerHtml x))
+        (instance? Nodes x) (html-fragment (Nodes/.outerHtml x))
+        (sequential? x) (map pretty-print x)
+        (map? x) x
+        :else (current-ft-fragment (print-str x) *cx*)))
 
 (defn embed
   "given a quoted form, embeds it in a program that prints out the stringified value"
   [lisp]
-  (with-meta `(flower.eval/pretty-print ~lisp) (meta lisp)))
+  (with-meta `(pretty-print ~lisp) (meta lisp)))
 
 ; don't bind compile-html{,-with-bindings}, they'll crash at runtime
 (def hiccup-compiler
@@ -95,6 +106,8 @@
                [sym (sci/copy-var* (ns-resolve ns sym) binding)]))))
 
 (def clojure-core (copy-all 'clojure.core missing-core))
+
+; (defmacro doc
 
 ; only pathlib
 ; NOTE: canonicalize and friends intentionally missing because they resolve symlinks
@@ -124,6 +137,9 @@
                 'clojure.core clojure-core
                 'clojure.data.json (copy-ns 'clojure.data.json)
                 ; repl/doc tries to call private functions, so we need to copy those too
+                ; TODO: this crashes if it tries to document a host Var.
+                ; we need to update the :ns meta to be a clojure.Namespace instead of an sci.Namespace.
+                ; see https://clojurians.slack.com/archives/C015LCR9MHD/p1756952085635439
                 'clojure.repl (copy-ns 'clojure.repl true)
                 'flower.utils flower.utils/bindings
                 'flower.reflect (assoc (copy-ns 'flower.reflect)
@@ -342,42 +358,55 @@
      (embed parsed))))
 
 
-(defn nested-render
+(defn call-trailer
   [src markup]
   ; first, add spans to all inner (str) calls
   ; NOTE: we leave the nested metadata be.
   ; we've already walked it once, no need to do it again.
   (let [span (-> markup insta/span first (offset->line src) (update-vals inc))]
     (if markup
-      (with-meta `(str ~@markup) span)
+      (with-meta `(vector ~@markup) span)
       '())))
+
+(defn nested-render
+  [cx nested]
+  (map #(if (string? %)
+         (current-ft-fragment % cx)
+         ; else: fragments from a nested clojure call
+         %) nested))
 
 (defn transformer
   "'''IR''' (really just fancy parse-form)"
   [tree src cx]
   (insta/transform
     {:Start vector
-     :Text identity
+     :Text #(current-ft-fragment % cx)
      :FlowerSyntax identity
 
-     :OuterComment (constantly "")
+     :OuterComment (constantly [])
      :OuterIdent #(apply outer-ident cx src %&)
      :FlowerCall #(apply flower-call cx src %&)
 
-     ; don't have spans available yet; for now just combine them all into a vec
-     :NestedRender vector
-     :CallTrailer #(map (fn [m] (nested-render src m)) %&)
+     ; don't have spans available yet; for now just combine them all
+     :NestedRender #(nested-render cx %&)
+     :CallTrailer #(map (fn [m] (call-trailer src m)) %&)
     } tree))
 
-(defn- on-parse-event [cx src ev]
-  (if (string? ev) ev
-    (eval-form cx src ev)))
+(defn- on-parse-event
+  {:malli/schema [:-> :any :string :any Fragment]}
+  [cx src ev]
+  (cond
+    (map? ev) ev
+    (string? ev) (current-ft-fragment ev cx)
+    :else (eval-form cx src ev)))
+
 
 (defn teval
   "tree eval"
+  {:malli/schema [:-> :any :string :any [:sequential SingleFragment]]}
   ([tree src cx]
    (let [events (transformer tree src cx)]
-     (apply str (map #(on-parse-event cx src %) events)))))
+     (flatten (map #(on-parse-event cx src %) events)))))
 
 ; TODO: needs to account for pages not in clojure
 ; TODO: should include metadata parsed from frontmatter
